@@ -36,7 +36,6 @@ $ make
 $ smoothvmd [options] input.vmd output.vmd
 options:
   --help                help message
-  --cutoff arg          cutoff frequency [Hz]
   --th_pos arg          threshold(position) for keyframe reduction
   --th_rot arg          threshold(rotation) for keyframe reduction [degree]
   --th_morph arg        threshold(morph) for keyframe reduction
@@ -45,7 +44,8 @@ options:
   --bezier              bezier curve interpolation
 ```
 上記コマンドを実行すると、smoothvmd は input.vmd を読み込んでモーションの平滑化と間引きを行い、
-結果を output.vmd に出力します。
+結果を output.vmd に出力します。平滑化には端点を反射するガウシアンフィルタを使い、
+入力 FPS に合わせて、約 5 Hz で振幅が −3 dB になるよう窓幅を設定します。
 
 ## ライセンス
 

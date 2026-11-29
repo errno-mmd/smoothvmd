@@ -3,7 +3,6 @@
 #include <string>
 #include <vector>
 #include <Eigen/Core>
-#include <unsupported/Eigen/FFT>
 #include "VMD.h"
 #include "MMDFileIOUtil.h"
 #include "fpschanger.h"
@@ -15,7 +14,7 @@ using namespace MMDFileIOUtil;
 using namespace std;
 
 // VMDモーションの平滑化および間引きを行う
-bool smooth_and_reduce(VMD& vmd, float cutoff_freq, float threshold_pos, float threshold_rot,
+bool smooth_and_reduce(VMD& vmd, float threshold_pos, float threshold_rot,
                        float threshold_morph, float srcfps, float tgtfps, bool bezier)
 {
   cout << "vmd.frame.size(original): " << vmd.frame.size() << endl;
@@ -32,7 +31,7 @@ bool smooth_and_reduce(VMD& vmd, float cutoff_freq, float threshold_pos, float t
   for (auto iter = frame_map.begin(); iter != frame_map.end(); iter++) {
     vector<VMD_Frame>& fv = iter->second;
     if (fv.size() > 2) {
-      smooth_bone_frame(fv, cutoff_freq, bezier);
+      smooth_bone_frame(fv, srcfps, bezier);
       if (srcfps != tgtfps) {
         fv = change_fps_bone(fv, srcfps, tgtfps, bezier);
       }
@@ -58,7 +57,7 @@ bool smooth_and_reduce(VMD& vmd, float cutoff_freq, float threshold_pos, float t
   for (auto iter = morph_map.begin(); iter != morph_map.end(); iter++) {
     vector<VMD_Morph>& mv = iter->second;
     if (mv.size() > 2) {
-      smooth_morph_frame(mv, cutoff_freq);
+      smooth_morph_frame(mv, srcfps);
       if (srcfps != tgtfps) {
         mv = change_fps_morph(mv, srcfps, tgtfps);
       }

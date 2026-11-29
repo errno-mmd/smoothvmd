@@ -1,142 +1,108 @@
 // VMDモーションを平滑化する
 
-#include <map>
-#include <string>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <vector>
-#include <Eigen/Core>
-#include <unsupported/Eigen/FFT>
-#include "VMD.h"
-#include "MMDFileIOUtil.h"
 #include "interpolate.h"
-#include "reducevmd.h"
 #include "smoothvmd.h"
 
-using namespace Eigen;
-using namespace MMDFileIOUtil;
-using namespace std;
+namespace {
 
-// ローパスフィルタ。cutoff_freqより高い周波数成分を除去する
-void lowpass_filter(vector<float>& v, float cutoff_freq)
+std::vector<double> gaussian_weights(float fps, std::size_t sample_count)
 {
-  if (v.size() < 2) {
-    return;
+  const double pi = std::acos(-1.0);
+  const double cutoff_hz = 5.0;
+  // 連続時間ガウシアンの振幅が 5 Hz で約 -3 dB になる標準偏差。
+  const double sigma = fps * std::sqrt(std::log(2.0)) / (2.0 * pi * cutoff_hz);
+  // 通常は ±4σ。短いトラックではトラック長までに制限する。
+  const auto radius = static_cast<std::size_t>(
+      std::min(std::ceil(4.0 * sigma), static_cast<double>(sample_count)));
+  std::vector<double> weights(2 * radius + 1, 1.0);
+  double sum = 1.0;
+  for (std::size_t distance = 1; distance <= radius; ++distance) {
+    const double scaled = distance / sigma;
+    const double weight = std::exp(-0.5 * scaled * scaled);
+    weights[radius - distance] = weight;
+    weights[radius + distance] = weight;
+    sum += 2.0 * weight;
   }
-  FFT<float> fft;
-  vector<complex<float>> freqvec;
-  fft.fwd(freqvec, v);
-
-  // フィルタリング
-  const float sampling_freq = 30.0; // サンプリング周波数[Hz]。MMDは30FPSなので。
-  int data_size = v.size();
-  int cutoff_idx;
-  // 打ち切る位置(cutoff_idx)を求める： cutoff_idx / data_size = cutoff_freq / sampling_freq
-  cutoff_idx = cutoff_freq * data_size / sampling_freq;
-  
-  vector<complex<float>> filtered(data_size);
-  for (int i = 0; i < data_size; i++) {
-    if (i < cutoff_idx) {
-      filtered[i] = freqvec[i];
-    } else {
-      filtered[i] = 0.0;
-    }
+  for (double& weight : weights) {
+    weight /= sum;
   }
-  fft.inv(v, filtered);
+  return weights;
 }
 
-// ボーンキーフレーム列fvの値を平滑化する
-// 引数fvには同一ボーンのキーフレームがフレーム番号順に格納されているものとする
-void smooth_bone_frame(vector<VMD_Frame>& fv, float cutoff_freq, bool bezier)
+// 端のサンプルを含めて折り返す。窓半径はトラック長以下。
+std::size_t reflected_index(std::int64_t index, std::int64_t size)
 {
-  sort(fv.begin(), fv.end());
-  fv = fill_bone_frame(fv, bezier); // キーフレームの隙間をなくす
-  if (cutoff_freq < 0) {
-    return;
+  if (index < 0) {
+    return -index - 1;
   }
-  
-  // ローパスフィルタにかける
-  vector<float> x;
-  for_each(fv.begin(), fv.end(), [&x](VMD_Frame f) { x.push_back(f.position.x()); });
-  lowpass_filter(x, cutoff_freq);
-  for (unsigned int i = 0; i < x.size(); i++) {
-    fv[i].position.x() = x[i];
+  if (index >= size) {
+    return 2 * size - index - 1;
   }
-  vector<float> y;
-  for_each(fv.begin(), fv.end(), [&y](VMD_Frame f) { y.push_back(f.position.y()); });
-  lowpass_filter(y, cutoff_freq);
-  for (unsigned int i = 0; i < y.size(); i++) {
-    fv[i].position.y() = y[i];
-  }
-  vector<float> z;
-  for_each(fv.begin(), fv.end(), [&z](VMD_Frame f) { z.push_back(f.position.z()); });
-  lowpass_filter(z, cutoff_freq);
-  for (unsigned int i = 0; i < z.size(); i++) {
-    fv[i].position.z() = z[i];
-  }
-
-  // 回転のローパスフィルタ
-  // ※正しいやり方が分からないため、クォータニオンの各要素に対してローパスフィルタを掛けている。
-  // TODO: クォータニオンのフーリエ変換
-  // 同じ回転を表すクォータニオンが正負2通りあるので、wの符号が正のほうに統一する
-  for (unsigned int i = 0; i < fv.size(); i++) {
-    if (fv[i].rotation.w() < 0) {
-      fv[i].rotation.w() *= -1;
-      fv[i].rotation.x() *= -1;
-      fv[i].rotation.y() *= -1;
-      fv[i].rotation.z() *= -1;
-    }
-  }
-  vector<float> rx;
-  for_each(fv.begin(), fv.end(), [&rx](VMD_Frame f) { rx.push_back(f.rotation.x()); });
-  lowpass_filter(rx, cutoff_freq);
-  for (unsigned int i = 0; i < rx.size(); i++) {
-    fv[i].rotation.x() = rx[i];
-  }
-  vector<float> ry;
-  for_each(fv.begin(), fv.end(), [&ry](VMD_Frame f) { ry.push_back(f.rotation.y()); });
-  lowpass_filter(ry, cutoff_freq);
-  for (unsigned int i = 0; i < ry.size(); i++) {
-    fv[i].rotation.y() = ry[i];
-  }
-  vector<float> rz;
-  for_each(fv.begin(), fv.end(), [&rz](VMD_Frame f) { rz.push_back(f.rotation.z()); });
-  lowpass_filter(rz, cutoff_freq);
-  for (unsigned int i = 0; i < rz.size(); i++) {
-    fv[i].rotation.z() = rz[i];
-  }
-  vector<float> rw;
-  for_each(fv.begin(), fv.end(), [&rw](VMD_Frame f) { rw.push_back(f.rotation.w()); });
-  lowpass_filter(rw, cutoff_freq);
-  for (unsigned int i = 0; i < rw.size(); i++) {
-    fv[i].rotation.w() = rw[i];
-  }
-  // 各要素(w, x, y, z)に対し独立に変換をかけているので、正規化しておく
-  // （正規化しないと、回転した先の部分が歪む）
-  for (unsigned int i = 0; i < fv.size(); i++) {
-    fv[i].rotation.normalize();
-  }
+  return index;
 }
 
-// 表情キーフレーム列mvの値を平滑化する
-// 引数mvには同一モーフのキーフレームがフレーム番号順に格納されているものとする
-void smooth_morph_frame(vector<VMD_Morph>& mv, float cutoff_freq)
+}  // namespace
+
+void smooth_bone_frame(vector<VMD_Frame>& fv, float fps, bool bezier)
 {
-  sort(mv.begin(), mv.end());
-  mv = fill_morph_frame(mv); // キーフレームの隙間をなくす
-  if (cutoff_freq < 0) {
+  if (fv.empty()) {
     return;
   }
-    
-  // ローパスフィルタにかける
-  vector<float> w;
-  for_each(mv.begin(), mv.end(), [&w](VMD_Morph s) { w.push_back(s.weight); });
-  lowpass_filter(w, cutoff_freq);
-  for (unsigned int i = 0; i < w.size(); i++) {
-    mv[i].weight = w[i];
-    if (w[i] > 1.0) {
-      mv[i].weight = 1.0;
-    } else if (w[i] < 0.0) {
-      mv[i].weight = 0.0;
+  std::sort(fv.begin(), fv.end());
+  fv = fill_bone_frame(fv, bezier);
+  if (fv.size() < 2) {
+    return;
+  }
+
+  const auto weights = gaussian_weights(fps, fv.size());
+  const auto radius = static_cast<std::int64_t>(weights.size() / 2);
+  const auto size = static_cast<std::int64_t>(fv.size());
+  auto smoothed = fv;
+  for (std::int64_t i = 0; i < size; ++i) {
+    const auto& center = fv[i].rotation;
+    Eigen::Vector3d position = Eigen::Vector3d::Zero();
+    Eigen::Vector4d rotation = Eigen::Vector4d::Zero();
+    for (std::int64_t offset = -radius; offset <= radius; ++offset) {
+      const auto& neighbor = fv[reflected_index(i + offset, size)];
+      const double weight = weights[offset + radius];
+      position += weight * neighbor.position.cast<double>();
+      // q と -q は同じ回転なので、窓の中心と同じ半球にそろえる。
+      const double sign = center.dot(neighbor.rotation) < 0 ? -1.0 : 1.0;
+      rotation += (sign * weight) * neighbor.rotation.coeffs().cast<double>();
+    }
+    smoothed[i].position = position.cast<float>();
+    if (rotation.squaredNorm() > 0.0) {
+      smoothed[i].rotation.coeffs() = rotation.normalized().cast<float>();
     }
   }
+  fv.swap(smoothed);
 }
 
+void smooth_morph_frame(vector<VMD_Morph>& mv, float fps)
+{
+  if (mv.empty()) {
+    return;
+  }
+  std::sort(mv.begin(), mv.end());
+  mv = fill_morph_frame(mv);
+  if (mv.size() < 2) {
+    return;
+  }
+
+  const auto weights = gaussian_weights(fps, mv.size());
+  const auto radius = static_cast<std::int64_t>(weights.size() / 2);
+  const auto size = static_cast<std::int64_t>(mv.size());
+  auto smoothed = mv;
+  for (std::int64_t i = 0; i < size; ++i) {
+    double value = 0.0;
+    for (std::int64_t offset = -radius; offset <= radius; ++offset) {
+      value += weights[offset + radius] * mv[reflected_index(i + offset, size)].weight;
+    }
+    smoothed[i].weight = std::max(0.0, std::min(1.0, value));
+  }
+  mv.swap(smoothed);
+}

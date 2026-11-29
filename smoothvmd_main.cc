@@ -1,3 +1,4 @@
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -19,12 +20,11 @@ int main(int argc, char *argv[])
   opt::options_description desc("options");
   desc.add_options()
     ("help", "help message")
-    ("cutoff", opt::value<float>(), "cutoff frequency [Hz]")
     ("th_pos", opt::value<float>(), "threshold(position) for keyframe reduction")
     ("th_rot", opt::value<float>(), "threshold(rotation) for keyframe reduction [degree]")
     ("th_morph", opt::value<float>(), "threshold(morph) for keyframe reduction")
     ("fps_in", opt::value<float>(), "frame rate of input-file")
-    ("fps_out", opt::value<float>(), "frame rate of input-file")
+    ("fps_out", opt::value<float>(), "frame rate of output-file")
     ("bezier", opt::bool_switch()->default_value(false), "bezier curve interpolation")
     ;
 
@@ -42,7 +42,6 @@ int main(int argc, char *argv[])
 
   string fname_in;
   string fname_out;
-  float cutoff_freq = 5.0; // [Hz]
   float threshold_pos = 0.5;
   float threshold_rot = 3.0; // [degree]
   float threshold_morph = 0.1; // 0-1
@@ -60,9 +59,6 @@ int main(int argc, char *argv[])
     if (vm.count("help") || !vm.count("input-file") || !vm.count("output-file")) {
       usage(argv[0], desc);
       return 1;
-    }
-    if (vm.count("cutoff")) {
-      cutoff_freq = vm["cutoff"].as<float>();
     }
     if (vm.count("th_pos")) {
       threshold_pos = vm["th_pos"].as<float>();
@@ -88,9 +84,14 @@ int main(int argc, char *argv[])
     cerr << e.what() << endl;
     return 1;
   }
+  if (!std::isfinite(fps_in) || fps_in <= 0 ||
+      !std::isfinite(fps_out) || fps_out <= 0) {
+    cerr << "Frame rates must be finite and positive." << endl;
+    return 1;
+  }
+
   cout << "input file: " << fname_in << endl;
   cout << "output file: " << fname_out << endl;
-  cout << "cutoff:" << cutoff_freq << endl;
   cout << "threshold(position): " << threshold_pos << endl;
   cout << "threshold(rotation): " << threshold_rot << endl;
   cout << "threshold(morph): " << threshold_morph << endl;
@@ -103,7 +104,7 @@ int main(int argc, char *argv[])
   in.close();
 
   bool success;
-  success = smooth_and_reduce(v, cutoff_freq, threshold_pos, threshold_rot, threshold_morph,
+  success = smooth_and_reduce(v, threshold_pos, threshold_rot, threshold_morph,
                               fps_in, fps_out, bezier);
   if (! success) {
     return 1;
