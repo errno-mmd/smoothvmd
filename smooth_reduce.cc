@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <iostream>
 #include <map>
 #include <string>
@@ -12,6 +15,44 @@
 using namespace Eigen;
 using namespace MMDFileIOUtil;
 using namespace std;
+
+namespace {
+
+// 疎なキーとイベントは最も近い出力フレームに移す。
+template <typename Key>
+bool retime_keys(vector<Key>& keys, uint32_t Key::*frame_number,
+                 float srcfps, float tgtfps)
+{
+  // 同じ出力フレームに重なるイベントも元の時刻順で保持する。
+  stable_sort(keys.begin(), keys.end(), [frame_number](const Key& a, const Key& b) {
+    return a.*frame_number < b.*frame_number;
+  });
+  for (auto& key : keys) {
+    const double target = round(double(key.*frame_number) * tgtfps / srcfps);
+    if (target > numeric_limits<uint32_t>::max()) {
+      cerr << "Converted frame number exceeds the VMD limit." << endl;
+      return false;
+    }
+    key.*frame_number = static_cast<uint32_t>(target);
+  }
+  return true;
+}
+
+// ボーン・モーフのキーが重なった場合は後の値を使う。
+template <typename Key>
+bool retime_sparse_track(vector<Key>& keys, uint32_t Key::*frame_number,
+                         float srcfps, float tgtfps)
+{
+  if (!retime_keys(keys, frame_number, srcfps, tgtfps)) {
+    return false;
+  }
+  if (keys.size() == 2 && keys[0].*frame_number == keys[1].*frame_number) {
+    keys.erase(keys.begin());
+  }
+  return true;
+}
+
+}  // namespace
 
 // VMDモーションの平滑化および間引きを行う
 bool smooth_and_reduce(VMD& vmd, float threshold_pos, float threshold_rot,
@@ -35,7 +76,11 @@ bool smooth_and_reduce(VMD& vmd, float threshold_pos, float threshold_rot,
       if (srcfps != tgtfps) {
         fv = change_fps_bone(fv, srcfps, tgtfps, bezier);
       }
-      fv = reduce_bone_frame(fv, 0, fv.size() - 1, threshold_pos, threshold_rot, bezier);
+      if (fv.size() > 1) {
+        fv = reduce_bone_frame(fv, 0, fv.size() - 1, threshold_pos, threshold_rot, bezier);
+      }
+    } else if (srcfps != tgtfps && !retime_sparse_track(fv, &VMD_Frame::number, srcfps, tgtfps)) {
+      return false;
     }
     for (unsigned int i = 0; i < fv.size(); i++) {
       vmd.frame.push_back(fv[i]);
@@ -61,7 +106,11 @@ bool smooth_and_reduce(VMD& vmd, float threshold_pos, float threshold_rot,
       if (srcfps != tgtfps) {
         mv = change_fps_morph(mv, srcfps, tgtfps);
       }
-      mv = reduce_morph_frame(mv, 0, mv.size() - 1, threshold_morph);
+      if (mv.size() > 1) {
+        mv = reduce_morph_frame(mv, 0, mv.size() - 1, threshold_morph);
+      }
+    } else if (srcfps != tgtfps && !retime_sparse_track(mv, &VMD_Morph::frame, srcfps, tgtfps)) {
+      return false;
     }
     for (unsigned int i = 0; i < mv.size(); i++) {
       vmd.morph.push_back(mv[i]);
@@ -69,5 +118,11 @@ bool smooth_and_reduce(VMD& vmd, float threshold_pos, float threshold_rot,
   }
   cout << "vmd.morph.size(reduced) : " << vmd.morph.size() << endl;
   
+  if (srcfps != tgtfps) {
+    return retime_keys(vmd.camera, &VMD_Camera::frame, srcfps, tgtfps) &&
+           retime_keys(vmd.light, &VMD_Light::frame, srcfps, tgtfps) &&
+           retime_keys(vmd.self_shadow, &VMD_SelfShadow::frame, srcfps, tgtfps) &&
+           retime_keys(vmd.show_ik, &VMD_ShowIk::frame, srcfps, tgtfps);
+  }
   return true;
 }
